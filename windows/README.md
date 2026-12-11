@@ -3,6 +3,8 @@
 
 This directory documents Windows-specific setup, validation, telemetry evaluation, and proposed research extensions for Whetstone.
 
+The [defensive assessment runbook](WINDOWS-ASSESSMENT.md) covers the Windows launcher and its verified scope. See the [sanitized results](ASSESSMENT-RESULTS.md) and the [Windows Qwen experiment](QWEN-EXPERIMENT.md) for the benchmark, CUDA LoRA training, and llama.cpp deployment procedure.
+
 The original upstream README and implementation remain unchanged.
 
 ## 1. Research Objectives
