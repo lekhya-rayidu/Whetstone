@@ -54,7 +54,9 @@ def test_live_driver_uses_local_read_only_verbs_and_preserves_unknown_telemetry(
     def must_not_read(*_):
         raise AssertionError("Policy reads require a successful telemetry observation.")
 
-    _, _, controls, reports = app.collect_local(SimpleNamespace(execute=execute), must_not_read)
+    _, _, controls, reports = app.collect_local(
+        SimpleNamespace(execute=execute), must_not_read, os_reader=lambda: {},
+    )
     assert actions == [(name, "127.0.0.1", "observe") for name in app.OBSERVATIONS]
     assert set(controls.values()) == {None}
     assert reports["detect.telemetry"]["ok"] is False

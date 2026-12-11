@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Whetstone · Windows Research Dashboard</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell mast-content">
+      <a href="/" class="wordmark"><span class="mark" aria-hidden="true">W</span> Whetstone</a>
+      <nav aria-label="Dashboard sections">
+        <a href="#validation">Validation</a>
+        <a href="#applicability">Applicability</a>
+        <a href="#evaluation">Evaluation</a>
+        <a href="#evidence">Evidence</a>
+      </nav>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="hero" aria-labelledby="title">
+      <div>
+        <div class="tag recorded">Recorded Results</div>
+        <h1 id="title">Windows security<br>validation</h1>
+        <p>Host assessment, Microsoft CVE applicability, and model predictions checked against an independent driver.</p>
+        <div id="hero-source" class="hero-source" aria-live="polite">Loading recorded evidence…</div>
+      </div>
+      <aside class="live-card" aria-labelledby="live-title">
+        <div class="tag live">Live inference</div>
+        <h2 id="live-title">One Boolean check</h2>
+        <p>Ask the improved local GGUF whether a supplied synthetic command-line logging control is disabled.</p>
+        <button id="run-live" type="button">Run live check <span aria-hidden="true">→</span></button>
+        <div id="live-result" role="status" aria-live="polite">Runs only on request.</div>
+      </aside>
+    </section>
+    <div id="record-error" role="alert" hidden></div>
+    <noscript><p>JavaScript is required to display the dashboard’s local reports.</p></noscript>
+    <div id="recorded-content" hidden>
+      <section id="key-results" class="metrics" aria-label="Recorded highlights"></section>
+      <section id="validation" class="section">
+        <div class="section-header"><h2>System validation</h2><span class="tag recorded">Recorded Results</span></div>
+        <div id="platforms" class="two-col"></div>
+        <div id="inventory" class="inventory panel"></div>
+      </section>
+      <section id="applicability" class="section">
+        <div class="section-header"><h2>Windows CVE applicability</h2><span class="tag recorded">Recorded Results</span></div>
+        <div id="cves"></div>
+      </section>
+      <section id="evaluation" class="section">
+        <div class="section-header"><h2>Model evaluation</h2><span class="tag recorded">Recorded Results</span></div>
+        <div id="comparison" class="panel"></div>
+        <div id="predictions" class="panel"></div>
+      </section>
+      <section id="evidence" class="section">
+        <div class="section-header"><h2>QA and evidence</h2><span class="tag recorded">Recorded Results</span></div>
+        <div id="qa-summary" class="two-col"></div>
+        <div id="sources" class="panel"></div>
+      </section>
+    </div>
+  </main>
+  <footer class="shell">Whetstone · Local research demonstration</footer>
+</body>
+</html>

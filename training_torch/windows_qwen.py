@@ -43,16 +43,19 @@ def load_model(base, device, precision):
 
 
 def encode_example(tokenizer, case):
-    chat = messages(case)
+    return encode_chat(tokenizer, messages(case), json.dumps(case["gold"]), case["id"])
+
+
+def encode_chat(tokenizer, chat, answer_text, example_id):
     prompt = tokenizer.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
-    answer = {"role": "assistant", "content": json.dumps(case["gold"])}
+    answer = {"role": "assistant", "content": answer_text}
     full = tokenizer.apply_chat_template([*chat, answer], tokenize=False).rstrip("\n")
     prefix = tokenizer.encode(prompt, add_special_tokens=False)
     tokens = tokenizer.encode(full, add_special_tokens=False)
     if tokens[:len(prefix)] != prefix or len(tokens) <= len(prefix):
-        raise ValueError(f"Qwen template prefix mismatch for {case['id']}")
+        raise ValueError(f"Qwen template prefix mismatch for {example_id}")
     if len(tokens) > MAX_TRAIN_TOKENS or tokens[-1] != tokenizer.eos_token_id:
-        raise ValueError(f"Training target length or EOS mismatch for {case['id']}")
+        raise ValueError(f"Training target length or EOS mismatch for {example_id}")
     return tokens, [-100] * len(prefix) + tokens[len(prefix):]
 
 
@@ -232,7 +235,7 @@ def evaluate_gguf(args, cases):
 
 
 @contextmanager
-def gguf_predictor(server_path, model_path, log):
+def gguf_predictor(server_path, model_path, log, *, inspect=None):
     """Run one CPU-only loopback model for a bounded sequence of prompt calls."""
     with socket.socket() as local:
         local.bind(("127.0.0.1", 0))
@@ -258,6 +261,8 @@ def gguf_predictor(server_path, model_path, log):
                     time.sleep(0.3)
                     continue
                 if ready:
+                    if inspect is not None:
+                        inspect(port)
                     yield lambda chat: llama_predict(port, chat)
                     return
             raise RuntimeError(f"llama-server failed to become ready. See {log}.")

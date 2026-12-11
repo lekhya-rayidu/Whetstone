@@ -11,6 +11,7 @@ from urllib.error import URLError
 
 from training_torch.windows_demo import ARTIFACTS, verify_file
 from training_torch.windows_qwen import gguf_predictor, write_report
+from training_torch.windows_os_cve import assess_os, local_os_servicing
 from whetstone import Action, Intent, REGISTRY, Side
 from whetstone import verbs as _verbs  # Populate the shared registry.
 from whetstone.adapters.windows import WindowsAdapter, parse_host_info, parse_software
@@ -81,7 +82,7 @@ def read_machine_policy(path, name):
     return bool(value) if kind == winreg.REG_DWORD and value in (0, 1) else None
 
 
-def collect_local(adapter, policy_reader=read_machine_policy):
+def collect_local(adapter, policy_reader=read_machine_policy, os_reader=local_os_servicing):
     """Check the shipped gate before submitting each fixed observation."""
     gate = Gate(registry=REGISTRY)
     observations, collection = {}, {}
@@ -107,6 +108,11 @@ def collect_local(adapter, policy_reader=read_machine_policy):
     for field, (path, key) in REGISTRY_POLICIES.items():
         controls[field] = policy_reader(path, key) if "detect.telemetry" in observations else None
     host = observations.get("enum.host", {})
+    if "enum.host" in observations:
+        servicing = os_reader()
+        if host.get("build") and servicing.get("build"):
+            servicing["build_consistent"] = str(host["build"]) == str(servicing["build"])
+        host = {**host, "servicing": servicing}
     collection["enum.host"]["core_fields_available"] = all(host.get(field) for field in HOST_FIELDS)
     return host, observations.get("enum.software", {}), controls, collection
 
@@ -183,13 +189,17 @@ def assess(host, inventory, controls, collection, mode):
             "build": str(build), "architecture": platform.machine(),
         }
         host_source = "native_version_fallback"
+    hotfix_ids = [
+        row["id"] for row in inventory.get("hotfixes", [])
+        if isinstance(row, dict) and isinstance(row.get("id"), str)
+    ]
+    servicing = host.get("servicing", {})
     return {
         "mode": mode, "execution_os": platform.platform(), "collection": collection,
         "host": host_fields, "host_source": host_source,
-        "software": software, "hotfix_ids": [
-            row["id"] for row in inventory.get("hotfixes", [])
-            if isinstance(row, dict) and isinstance(row.get("id"), str)
-        ],
+        "software": software, "hotfix_ids": hotfix_ids, "os_servicing": servicing,
+        "hotfix_evidence": "observed" if hotfix_ids else "empty_or_unavailable",
+        "os_advisories": assess_os(servicing, hotfix_ids),
         "advisory_coverage": coverage, "configuration": statuses, "findings": findings,
     }
 
@@ -231,6 +241,10 @@ def show(report, output):
             print(f"  {row.get('name', '')} {row.get('version', 'unknown version')}")
     for name, status in report["configuration"].items():
         print(f"Control {name}: {status}")
+    for row in report["os_advisories"]:
+        print(f"OS advisory {row['id']} | {row['state']} | Microsoft severity {row['severity']}")
+        print(f"  {row['reason']} {row['recommendation']}")
+        print(f"  Source: {row['source']}")
     for finding in report["findings"]:
         print(f"\n{finding['id']} | {finding.get('title', finding['kind'])}")
         print(f"  Evidence: {json.dumps(finding['evidence'])}")
