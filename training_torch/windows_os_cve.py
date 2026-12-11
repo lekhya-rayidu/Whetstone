@@ -14,21 +14,29 @@ FIXES = {
     "CVE-2026-97805": {19045: (7807, "KB5126657"), 22631: (7652, "KB5126653"),
                        26300: (9711, "KB5127648")},
     "CVE-2026-145705": {19045: (7940, "KB5134642"), 26300: (10248, "KB5135566")},
+    "CVE-2026-105519": {19045: (7943, "KB5143583"), 26300: (10251, "KB5143579")},
 }
 # Only reviewed same-release cumulative KBs are accepted as KB evidence.
 CUMULATIVE = {
     19045: {7846: "KB5131096", 7850: "KB5136493"},
     26300: {9974: "KB5132061", 10075: "KB5132057", 10251: "KB5143579"},
 }
-HOTPATCH = {("CVE-2026-145705", 26300): (10185, "KB5135659")}
+HOTPATCH = {
+    ("CVE-2026-145705", 26300): ((10185, "KB5135659"), (10187, "KB5143587")),
+    ("CVE-2026-105519", 26300): ((10187, "KB5143587"),),
+}
 RELEASE_FLOOR = {26300: 9457}
 EDITIONS = {"Core", "CoreN", "CoreSingleLanguage", "Professional", "ProfessionalN",
             "Enterprise", "EnterpriseN", "Education", "EducationN"}
 EDITION_NAMES = {"Core": "Home", "CoreN": "Home N", "CoreSingleLanguage": "Home Single Language",
                  "Professional": "Pro", "ProfessionalN": "Pro N"}
 UPDATE_LINKS = {
+    "KB5143583": "https://support.microsoft.com/en-us/servicing/os/windows-10/2026/12/"
+                 "kb5143583-windows-10-21h2-22h2-security-update",
     "KB5143579": "https://support.microsoft.com/en-us/servicing/os/windows-11/2026/12/"
                  "kb5143579-windows-11-24h2-25h2-26h2-security-update",
+    "KB5143587": "https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-11/2026/"
+                 "kb5143587-windows-11-24h2-25h2-26h2-security-update",
 }
 
 
@@ -79,7 +87,7 @@ def assess_os(evidence, hotfix_ids):
     for cve, fixes in FIXES.items():
         state, reason = "unknown", "Edition, release or build evidence is missing or inconsistent."
         row = {
-            "id": cve, "severity": "Important",
+            "id": cve, "severity": "Critical" if cve == "CVE-2026-105519" else "Important",
             "source": f"https://msrc.microsoft.com/update-guide/vulnerability/{cve}",
             "recommendation": "Confirm the edition, servicing build and cumulative updates in Windows Update history.",
         }
@@ -90,13 +98,13 @@ def assess_os(evidence, hotfix_ids):
         if covered and fix:
             family = identity[0]
             fixed, kb = fix
-            hotpatch = HOTPATCH.get((cve, build))
+            hotpatches = HOTPATCH.get((cve, build), ())
+            hotpatch = hotpatches[0] if hotpatches else None
             known = sorted((rev, update) for rev, update in updates.items() if update in kbs)
-            if hotpatch and hotpatch[1] in kbs:
-                known.append(hotpatch)
-            release_kb = updates.get(revision)
-            if hotpatch and revision == hotpatch[0]:
-                release_kb = hotpatch[1]
+            observed_hotpatches = [(rev, update) for rev, update in hotpatches if update in kbs]
+            known.extend(observed_hotpatches)
+            revision_hotpatch = dict(hotpatches).get(revision)
+            release_kb = updates.get(revision) or revision_hotpatch
             row.update(product=f"{family} {EDITION_NAMES.get(edition, edition)} {release}",
                        fixed_build=f"{build}.{fixed}", fixed_kb=kb,
                        update_source=update_link(kb),
@@ -111,12 +119,12 @@ def assess_os(evidence, hotfix_ids):
                 reason = "The installed KB evidence conflicts with the reported servicing revision."
             elif revision is not None and revision >= fixed:
                 state, reason = "not_affected", "The same-release servicing revision is at or above the fixed build."
-            elif hotpatch and (revision == hotpatch[0] or hotpatch in known):
+            elif revision_hotpatch or observed_hotpatches:
                 if edition.startswith("Core"):
                     reason = "Hotpatch evidence is inconsistent with the Home edition."
                 else:
                     state, reason = "not_affected", "Evidence matches the Microsoft-listed hotpatch fix."
-            elif hotpatch and revision is not None and hotpatch[0] < revision < fixed:
+            elif hotpatch and revision is not None and hotpatch[0] < revision < fixed and revision not in updates:
                 reason = "The revision falls between the reviewed hotpatch and cumulative fix builds."
             elif revision is not None and revision < RELEASE_FLOOR.get(build, 0):
                 reason = "The revision is earlier than the reviewed public release history."
@@ -126,6 +134,16 @@ def assess_os(evidence, hotfix_ids):
                 state, reason = "not_affected", "The installed KB list contains this fix or a verified later cumulative update."
             else:
                 reason = "The servicing revision is missing and the installed KB list does not establish a fix."
+            if cve == "CVE-2026-105519" and state != "not_affected":
+                configured = evidence.get("iis_affected_configuration")
+                if configured is False:
+                    state, reason = "not_affected", "Independent evidence rules out the affected IIS configuration."
+                elif state == "affected" and configured is not True:
+                    state, reason = "unknown", "Build is below the fix; affected IIS configuration is unverified."
+                    row["recommendation"] = (
+                        "Have the service owner verify IIS applicability and install the applicable "
+                        "out-of-band or later cumulative security update through approved servicing."
+                    )
             if state == "affected":
                 row["recommendation"] = (
                     "Install the latest applicable security cumulative update through approved servicing. "

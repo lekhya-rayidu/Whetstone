@@ -33,7 +33,29 @@ def test_advisory_boundaries_and_unknown_firefox_versions():
     assert [finding["id"] for finding in report["findings"]] == ["CVE-2023-4863", "CVE-2024-9680"]
     assert [row["assessment"] for row in report["advisory_coverage"]] == [
         "matched", "no_catalog_match", "matched", "no_catalog_match", "unassessed_version",
+        "no_catalog_match",
     ]
+
+
+def test_firefox_esr_boundary_with_explicit_channel():
+    rows = [
+        {"name": "Mozilla Firefox ESR (x64 en-US)", "publisher": " Mozilla ", "version": version}
+        for version in ("115.16.0esr", "115.16.1esr")
+    ]
+    report = app.assess({}, {"software": rows}, {}, {}, "fixture")
+    assert [finding["id"] for finding in report["findings"]] == ["CVE-2024-9680"]
+    assert report["advisory_coverage"][1]["assessment"] == "no_catalog_match"
+
+
+def test_inventory_distinguishes_confirmed_empty_from_unavailable():
+    inventory = app.parse_software(json.dumps({
+        "software": [], "hotfixes": [],
+        "inventory_status": {"software": "complete", "hotfixes": "unavailable"},
+    }))
+    report = app.assess({}, inventory, {}, {}, "fixture")
+    assert report["software"] == report["hotfix_ids"] == []
+    assert report["software_evidence"] == "complete"
+    assert report["hotfix_evidence"] == "unavailable"
 
 
 def test_model_outputs_are_validated_without_changing_priority_or_becoming_actions():

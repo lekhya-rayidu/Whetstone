@@ -1162,8 +1162,8 @@ class TestSymlinkHonesty:
             assert value_free(art.key)
         assert value_free(render_survey(info))
 
-    @pytest.mark.skipif(os.getuid() == 0,
-                        reason="root can open a mode-000 file")
+    @pytest.mark.skipif(os.name != "posix" or os.getuid() == 0,
+                        reason="requires mode-000 access denial on non-root POSIX")
     def test_a_file_that_cannot_be_opened_is_not_claimed_as_scanned(
             self, tmp_path: Path, needles: Needles) -> None:
         """``survey`` cannot read it, so it must not say it did.

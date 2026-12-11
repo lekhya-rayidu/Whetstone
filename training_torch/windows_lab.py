@@ -73,15 +73,15 @@ def os_examples():
     examples = []
     for name, build, release, revision, kbs, expected in (
         ("affected", 26300, "26H2", 9974, ["KB5132061"],
-         ("unsupported", "unsupported", "not_affected", "affected")),
+         ("unsupported", "unsupported", "not_affected", "affected", "unknown")),
         ("superseded fix", 26300, "26H2", 10251, ["KB5143579"],
-         ("unsupported", "unsupported", "not_affected", "not_affected")),
+         ("unsupported", "unsupported", "not_affected", "not_affected", "not_affected")),
         ("hotpatch fix", 26300, "26H2", 10185, ["KB5135659"],
-         ("unsupported", "unsupported", "not_affected", "not_affected")),
+         ("unsupported", "unsupported", "not_affected", "not_affected", "unknown")),
         ("insufficient information", 26300, "26H2", None, [],
-         ("unsupported", "unsupported", "unknown", "unknown")),
+         ("unsupported", "unsupported", "unknown", "unknown", "unknown")),
         ("unsupported release", 26200, "25H2", 10251, [],
-         ("unsupported",) * 4),
+         ("unsupported",) * 5),
     ):
         edition = "Enterprise" if name == "hotpatch fix" else "Core"
         evidence = {"edition": edition, "installation": "Client", "release": release,
@@ -181,7 +181,8 @@ def run_demo(args, output, report, started):
     write_report(output, report)
     if live:
         print(f"Local host: {live['host']['os']} | build {live['host']['build']} | {live['os_servicing']}")
-        print(f"Installed software: {len(live['software'])} entries | {len(live['hotfix_ids'])} observed KB IDs "
+        print(f"Installed software: {len(live['software'])} entries [{live['software_evidence']}] | "
+              f"{len(live['hotfix_ids'])} observed KB IDs "
               f"[{live['hotfix_evidence']}]")
         for row in live["os_advisories"]:
             print(f"  {row['id']}: {row['state']} | {row['reason']}")

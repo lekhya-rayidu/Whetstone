@@ -49,11 +49,11 @@ function render(data) {
     <article class="panel"><h3>Windows 10 VMware guest</h3>
       <p class="platform">${esc(data.guest)} <span class="muted">· cached metadata</span></p>
       <div class="model-line"><span>Original fine-tuned GGUF</span>${chip(data.guest_models.original, "good")}</div>
-      <div class="model-line"><span>Improved reasoning GGUF</span>${chip(data.guest_models.improved, "caution")}</div>
+        <div class="model-line"><span>Improved reasoning GGUF</span>${chip(data.guest_models.improved, data.research["Windows 10 CPU"] ? "good" : "caution")}</div>
       ${sourceLine(src.notes)}</article>`;
   $("inventory").innerHTML = `
-    <div><strong>${esc(data.software_count)} entries</strong><span>Installed software observed</span></div>
-    <div><strong>${esc(data.hotfix_count)} KB IDs</strong><span>${data.hotfix_evidence === "observed" ? "Observed installed updates" : "Hotfix query empty or unavailable"}</span></div>
+    <div><strong>${esc(data.software_count)} entries</strong><span>Software inventory · ${esc(label(data.software_evidence))}</span></div>
+    <div><strong>${esc(data.hotfix_count)} KB IDs</strong><span>Hotfix evidence · ${esc(label(data.hotfix_evidence))}</span></div>
     <div><strong>Logging observations</strong>
       <span>Security channel: ${esc(data.controls.security_log_enabled)} · Command-line policy: ${esc(data.controls.command_line_policy)} · Script block policy: ${esc(data.controls.script_block_policy)}</span></div>`;
 
@@ -88,6 +88,23 @@ function render(data) {
     <details><summary>Inspect all ${esc(tuned.total)} improved-model predictions</summary>
       ${table(["Control", "Driver", "Raw model", "Validation"], confirmRows)}
     </details>`;
+
+  if (Object.keys(data.research || {}).length) {
+    const rows = Object.entries(data.research).flatMap(([platform, record]) =>
+      Object.entries(record.runs).map(([model, run]) => [
+        esc(platform), esc(model), `${Math.round(run.metrics.accuracy * run.metrics.total)}/${run.metrics.total}`,
+        `${run.metrics.tp}/${run.metrics.tp + run.metrics.missed_weaknesses}`, esc(run.metrics.correct_unknown),
+        `${esc(run.performance.latency_p50_ms)} ms`, `${esc(run.performance.load_to_ready_ms)} ms`,
+        esc(run.performance.prompt_tokens_per_second ?? "Unavailable"),
+        esc(run.performance.generation_tokens_per_second ?? "Unavailable"),
+        esc(run.performance.peak_working_set_mib ?? "Unavailable"),
+      ]));
+    $("research").innerHTML = `<h3>Matched research benchmark · 96 synthetic cases</h3>
+      ${table(["Platform", "Model", "Accuracy", "Positives found", "Correct abstentions", "Median latency", "Ready time", "Prompt tok/s", "Generation tok/s", "Peak process MiB"], rows)}
+      ${Object.values(data.research).map((entry) => sourceLine(entry.source)).join("")}
+      ${data.research["Windows 10 CPU"] ? "" : "<p class='small-note'>A matched Windows 10 benchmark has not been recorded.</p>"}`;
+    $("research").hidden = false;
+  }
 
   const seedRows = data.lab.map((row) => [
     `${esc(row.fixture)} · ${esc(label(row.check))}`,
@@ -143,7 +160,8 @@ $("run-live").addEventListener("click", async () => {
     if (!response.ok) throw new Error(result.error);
     $("live-result").innerHTML = `<div class="answer"><strong>${esc(result.question)}</strong><br>
       Model <code>${esc(result.raw_model)}</code> · Driver <code>${esc(literal(result.driver))}</code>
-      · ${esc(result.validation)}<time>${esc(stamp(result.observed_at))}</time></div>
+      · ${esc(result.validation)}<time>${esc(stamp(result.observed_at))} ·
+      ${esc(result.elapsed_ms)} ms (${result.warm_runtime ? "reused runtime" : "includes startup"})</time></div>
       <details><summary>Supplied observations</summary><code>${esc(JSON.stringify(result.observations))}</code></details>`;
   } catch (error) {
     $("live-result").textContent = error.message;

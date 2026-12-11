@@ -21,13 +21,19 @@ from whetstone.gate import Gate, GateRefusal
 OBSERVATIONS = ("enum.host", "enum.software", "detect.telemetry")
 HOST_FIELDS = ("os", "version", "build", "architecture")
 FIREFOX_RELEASE = re.compile(
-    r"Mozilla Firefox(?: \((?:x64|x86|ARM64)(?: [A-Za-z0-9-]+)?\))?", re.I
+    r"Mozilla Firefox(?P<esr> ESR)?(?: \((?:x64|x86|ARM64)(?: [A-Za-z0-9-]+)?\))?", re.I
 )
 ADVISORIES = (
     ("CVE-2023-4863", (117, 0, 0, 0), (117, 0, 1, 0),
      "https://www.mozilla.org/en-US/security/advisories/mfsa2023-40/"),
     ("CVE-2024-9680", (131, 0, 0, 0), (131, 0, 2, 0),
      "https://www.mozilla.org/en-US/security/advisories/mfsa2024-51/"),
+)
+ESR_ADVISORIES = (
+    (ADVISORIES[0][0], (102, 15, 0, 0), (102, 15, 1, 0), ADVISORIES[0][3]),
+    (ADVISORIES[0][0], (115, 2, 0, 0), (115, 2, 1, 0), ADVISORIES[0][3]),
+    (ADVISORIES[1][0], (115, 16, 0, 0), (115, 16, 1, 0), ADVISORIES[1][3]),
+    (ADVISORIES[1][0], (128, 3, 0, 0), (128, 3, 1, 0), ADVISORIES[1][3]),
 )
 AUDIT_DOC = (
     "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/"
@@ -147,14 +153,19 @@ def assess(host, inventory, controls, collection, mode):
     ]
     findings, coverage = [], []
     for row in software:
-        if not FIREFOX_RELEASE.fullmatch(row.get("name", "")) or row.get("publisher", "").casefold() != "mozilla":
+        product = FIREFOX_RELEASE.fullmatch(row.get("name", "").strip())
+        if not product or row.get("publisher", "").strip().casefold() != "mozilla":
             continue
-        version = numeric_version(row.get("version"))
+        esr = bool(product["esr"])
+        version_text = row.get("version", "").strip()
+        if esr:
+            version_text = version_text.casefold().removesuffix("esr").strip()
+        version = numeric_version(version_text)
         if version is None:
             coverage.append({"software": row, "assessment": "unassessed_version"})
             continue
         matches = []
-        for cve, start, fixed, source in ADVISORIES:
+        for cve, start, fixed, source in ESR_ADVISORIES if esr else ADVISORIES:
             if start <= version < fixed:
                 matches.append(cve)
                 findings.append({
@@ -163,7 +174,8 @@ def assess(host, inventory, controls, collection, mode):
                     "recommendation": "Update Firefox to a currently supported vendor release through "
                     "approved software management and verify the installed version.",
                 })
-        coverage.append({"software": row, "assessment": "matched" if matches else "no_catalog_match",
+        coverage.append({"software": row, "channel": "esr" if esr else "release",
+                         "assessment": "matched" if matches else "no_catalog_match",
                          "matches": matches})
     statuses = {}
     for field, (title, recommendation, source) in CONTROLS.items():
@@ -193,12 +205,20 @@ def assess(host, inventory, controls, collection, mode):
         row["id"] for row in inventory.get("hotfixes", [])
         if isinstance(row, dict) and isinstance(row.get("id"), str)
     ]
+    inventory_status = inventory.get("inventory_status", {})
+    software_evidence = inventory_status.get("software") or (
+        "observed" if software else "unavailable"
+    )
+    hotfix_evidence = inventory_status.get("hotfixes") or (
+        "observed" if hotfix_ids else "unavailable"
+    )
     servicing = host.get("servicing", {})
     return {
         "mode": mode, "execution_os": platform.platform(), "collection": collection,
         "host": host_fields, "host_source": host_source,
         "software": software, "hotfix_ids": hotfix_ids, "os_servicing": servicing,
-        "hotfix_evidence": "observed" if hotfix_ids else "empty_or_unavailable",
+        "software_evidence": software_evidence, "hotfix_evidence": hotfix_evidence,
+        "hotfix_source": inventory.get("hotfix_source"),
         "os_advisories": assess_os(servicing, hotfix_ids),
         "advisory_coverage": coverage, "configuration": statuses, "findings": findings,
     }
@@ -234,8 +254,8 @@ def show(report, output):
     host = report["host"]
     print(f"Host: {host['os'] or 'unavailable'} | build {host['build'] or 'unknown'} | "
           f"{host['architecture'] or 'unknown architecture'} [{report['host_source']}]")
-    print(f"Software inventory: {len(report['software'])} entries | "
-          f"{len(report['hotfix_ids'])} hotfix IDs")
+    print(f"Software inventory: {len(report['software'])} entries [{report['software_evidence']}] | "
+          f"{len(report['hotfix_ids'])} hotfix IDs [{report['hotfix_evidence']}]")
     if report["mode"] == "fixture":
         for row in report["software"]:
             print(f"  {row.get('name', '')} {row.get('version', 'unknown version')}")

@@ -55,12 +55,25 @@ def test_windows10_december_update_and_windows11_enterprise_hotpatch():
     w10 = {"build": 19045, "release": "22H2", "installation": "Client",
            "edition": "Core", "revision": 7850}
     assert [row["state"] for row in assess_os(w10, ["KB5136493"])] == [
-        "not_affected", "not_affected", "not_affected", "affected",
+        "not_affected", "not_affected", "not_affected", "affected", "unknown",
     ]
     w10["revision"] = None
-    assert [row["state"] for row in assess_os(w10, ["KB5134642"])] == ["not_affected"] * 4
+    assert [row["state"] for row in assess_os(w10, ["KB5134642"])] == ["not_affected"] * 4 + ["unknown"]
     w11 = {"build": 26300, "release": "26H2", "installation": "Client", "edition": "Enterprise"}
-    assert assess_os(w11, ["KB5135659"])[-1]["state"] == "not_affected"
+    assert assess_os(w11, ["KB5135659"])[-2]["state"] == "not_affected"
+    assert [row["state"] for row in assess_os(w11, ["KB5143587"])[-2:]] == [
+        "not_affected", "not_affected",
+    ]
+
+
+def test_iis_uses_component_evidence_and_separate_oob_fix():
+    host = {"build": 26300, "edition": "Core", "release": "26H2",
+            "installation": "Client", "revision": 10248}
+    assert assess_os(host, ["KB5135566"])[-1]["state"] == "unknown"
+    assert assess_os({**host, "iis_affected_configuration": True}, [])[-1]["state"] == "affected"
+    assert assess_os({**host, "iis_affected_configuration": False}, [])[-1]["state"] == "not_affected"
+    host["revision"] = 10251
+    assert assess_os(host, ["KB5143579"])[-1]["state"] == "not_affected"
 
 
 def test_seeded_scoring_counts_wrong_and_uncertain_outputs_without_prompt_labels():

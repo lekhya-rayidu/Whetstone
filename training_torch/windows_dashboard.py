@@ -1,12 +1,14 @@
 """Local, report-first dashboard for the Whetstone research demonstration."""
 
 import argparse
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
 from threading import Lock
+from time import perf_counter
 from uuid import uuid4
 import webbrowser
 
@@ -26,6 +28,11 @@ REPORTS = {
     "confirmation": ("Fresh synthetic confirmation", "reasoning-aligned-confirmation-001/confirmation.json"),
     "failure": ("Missing-model failure check", "failure-check-ea40db59/failure.json"),
     "legacy": ("Original GGUF runtime check", "os-qa-final-d74afdf1/demo.server.log"),
+}
+RESEARCH = {
+    "Windows 11 CPU": ("research-96-cpu-win11/results.json", "26300", "cpu"),
+    "Windows 11 CUDA": ("research-96-cuda-win11/results.json", "26300", "cuda"),
+    "Windows 10 CPU": ("research-96-cpu-win10/results.json", "19045", "cpu"),
 }
 STATIC_ROUTES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -47,6 +54,12 @@ def dashboard_data():
         key: json.loads((DATA / name).read_text(encoding="utf-8"))
         for key, (_, name) in REPORTS.items() if name.endswith(".json")
     }
+    latest = DATA / "research-qa-win11.json"
+    if latest.is_file():
+        record = json.loads(latest.read_text(encoding="utf-8"))
+        if record.get("status") == "complete":
+            files["qa"] = record
+            sources["qa"] = source("Current Windows 11 research QA", latest)
     notes = docs.read_text(encoding="utf-8")
     tests = re.search(r"suite passed (\d+) tests", notes)
     guest = re.search(r"VMware cached metadata identifies the guest as ([^.]+\.\d+)\.", notes)
@@ -54,34 +67,61 @@ def dashboard_data():
         raise ValueError("The QA notes lack the recorded test count or cached guest identity.")
     qa, original, confirm, failure = (files[key] for key in ("qa", "original", "confirmation", "failure"))
     live = qa["live_inventory"]
+    research = {}
+    reference = None
+    for label, (relative, build, backend) in RESEARCH.items():
+        path = DATA / relative
+        if not path.is_file():
+            continue
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if (report.get("status") != "complete" or report.get("backend") != backend
+                or not re.search(rf"^Windows-.*10\.0\.{build}(?:-|$)", report.get("os", ""))):
+            continue
+        fingerprint = report.get("dataset_sha256"), report.get("model_sha256")
+        if reference is None:
+            reference = fingerprint
+        if fingerprint != reference:
+            continue
+        research[label] = {"source": source(label + " matched evaluation", path), "runs": {
+            model: {"metrics": run["metrics"], "performance": run["performance"]}
+            for model, run in report["runs"].items()
+        }}
+        sources[label] = research[label]["source"]
     return {
         "sources": sources, "host": live["host"], "servicing": live["os_servicing"],
         "software_count": len(live["software"]), "hotfix_count": len(live["hotfix_ids"]),
+        "software_evidence": live.get("software_evidence", "historical observation"),
         "hotfix_evidence": live["hotfix_evidence"], "controls": live["configuration"],
         "guest": guest[1], "advisories": live["os_advisories"], "lab": qa["seeded_results"],
-        "guest_models": {"original": "Verified", "improved": "Awaiting validation"},
+        "guest_models": {
+            "original": "Verified",
+            "improved": "Matched synthetic evaluation recorded" if "Windows 10 CPU" in research
+            else "Awaiting validation",
+        },
         "original_metrics": original["seeded_metrics"], "improved_metrics": qa["seeded_metrics"],
         "original_model_status": qa["assessment_fixture"]["model_status"],
         "improved_model_status": qa["status"],
         "triage": qa["assessment_fixture"]["findings"], "confirmation": confirm["runs"],
-        "tests_passed": int(tests[1]), "failure_status": failure["status"],
+        "tests_passed": int(tests[1]), "failure_status": failure["status"], "research": research,
         "failure_cause": "Model artifact missing" if "No such file or directory" in failure["error"]
         else "Recorded model failure",
     }
 
 
-def live_check():
-    field = "command_line_policy"
-    observations = {"security_log_enabled": True, field: False, "script_block_policy": None}
-    expected = not observations[field]
+def open_live_predictor():
     model = DATA / "reasoning-lora-aligned-001" / "reasoning-q8_0.gguf"
     server = DATA / "meeting-demo" / "llama" / "llama-server.exe"
     verify_file(model, IMPROVED_HASH)
     verify_file(server, ARTIFACTS["llama/llama-server.exe"])
     log = DATA / "dashboard-live" / f"{uuid4().hex}.log"
-    messages = prompt({"evidence": observations, "field": field}, "direct")
-    with gguf_predictor(server, model, log) as predict:
-        raw = predict(messages)
+    return gguf_predictor(server, model, log)
+
+
+def live_check(predict):
+    field = "command_line_policy"
+    observations = {"security_log_enabled": True, field: False, "script_block_policy": None}
+    expected = not observations[field]
+    raw = predict(prompt({"evidence": observations, "field": field}, "direct"))
     claim = normalize_answer(raw, "direct")
     return {
         "question": f"Is {CHECKS[field].removesuffix(' enabled')} disabled?",
@@ -95,6 +135,27 @@ def live_check():
 
 def create_server(port):
     lock = Lock()
+
+    class DashboardServer(ThreadingHTTPServer):
+        model_stack = None
+        predict = None
+
+        def clear_live_model(self):
+            if self.model_stack is not None:
+                self.model_stack.close()
+            self.model_stack = self.predict = None
+
+        def get_predictor(self):
+            if self.predict is None:
+                with ExitStack() as stack:
+                    self.predict = stack.enter_context(open_live_predictor())
+                    self.model_stack = stack.pop_all()
+            return self.predict
+
+        def server_close(self):
+            super().server_close()
+            with lock:
+                self.clear_live_model()
 
     class Handler(BaseHTTPRequestHandler):
         def send_data(self, status, body, content_type):
@@ -141,15 +202,19 @@ def create_server(port):
                 self.json_data(409, {"error": "A live inference is already running."})
                 return
             try:
-                result = live_check()
+                started = perf_counter()
+                warm = self.server.predict is not None
+                result = live_check(self.server.get_predictor())
+                result.update(warm_runtime=warm, elapsed_ms=round((perf_counter() - started) * 1000, 2))
             except (OSError, RuntimeError, ValueError, KeyError) as exc:
+                self.server.clear_live_model()
                 self.json_data(503, {"error": f"Live inference failed: {exc}"})
             else:
                 self.json_data(200, result)
             finally:
                 lock.release()
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return DashboardServer(("127.0.0.1", port), Handler)
 
 
 def main():

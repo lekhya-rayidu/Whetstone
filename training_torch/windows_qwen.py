@@ -211,11 +211,16 @@ def evaluate(args):
 
 
 def llama_predict(port, chat):
+    return llama_completion(port, chat)[0]
+
+
+def llama_completion(port, chat, *, cache_prompt=None):
+    parameters = {"messages": chat, "temperature": 0, "max_tokens": NEW_TOKENS, "stream": False}
+    if cache_prompt is not None:
+        parameters["cache_prompt"] = cache_prompt
     request = Request(
         f"http://127.0.0.1:{port}/v1/chat/completions",
-        data=json.dumps({
-            "messages": chat, "temperature": 0, "max_tokens": NEW_TOKENS, "stream": False,
-        }).encode("utf-8"),
+        data=json.dumps(parameters).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     )
     with LOOPBACK.open(request, timeout=60) as response:
@@ -226,7 +231,7 @@ def llama_predict(port, chat):
         raise RuntimeError("llama-server returned no chat completion message.") from exc
     if not isinstance(content, str):
         raise RuntimeError("llama-server returned non-text chat completion content.")
-    return content
+    return content, payload.get("timings", {})
 
 
 def evaluate_gguf(args, cases):
@@ -236,6 +241,14 @@ def evaluate_gguf(args, cases):
 
 @contextmanager
 def gguf_predictor(server_path, model_path, log, *, inspect=None):
+    with gguf_server(server_path, model_path, log) as (port, _):
+        if inspect is not None:
+            inspect(port)
+        yield lambda chat: llama_predict(port, chat)
+
+
+@contextmanager
+def gguf_server(server_path, model_path, log, *, gpu_layers=0):
     """Run one CPU-only loopback model for a bounded sequence of prompt calls."""
     with socket.socket() as local:
         local.bind(("127.0.0.1", 0))
@@ -243,7 +256,7 @@ def gguf_predictor(server_path, model_path, log, *, inspect=None):
     log.parent.mkdir(parents=True, exist_ok=True)
     command = [
         str(server_path.resolve()), "-m", str(model_path.resolve()), "--host", "127.0.0.1",
-        "--port", str(port), "-ngl", "0", "-c", "512", "-np", "1", "-t", "2",
+        "--port", str(port), "-ngl", str(gpu_layers), "-c", "512", "-np", "1", "-t", "2",
         "--jinja", "--no-webui",
     ]
     with log.open("xb") as output:
@@ -261,9 +274,7 @@ def gguf_predictor(server_path, model_path, log, *, inspect=None):
                     time.sleep(0.3)
                     continue
                 if ready:
-                    if inspect is not None:
-                        inspect(port)
-                    yield lambda chat: llama_predict(port, chat)
+                    yield port, server
                     return
             raise RuntimeError(f"llama-server failed to become ready. See {log}.")
         finally:

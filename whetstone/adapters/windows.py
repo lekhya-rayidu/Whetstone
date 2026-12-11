@@ -752,10 +752,20 @@ def parse_software(text: str) -> dict[str, Any]:
                 }
             )
 
-    return {
+    result = {
         "software": [{k: v for k, v in s.items() if v is not None} for s in software],
         "hotfixes": [{k: v for k, v in h.items() if v is not None} for h in hotfixes],
     }
+    states = raw.get("inventory_status")
+    if isinstance(states, dict):
+        result["inventory_status"] = {
+            name: states[name] if states.get(name) in ("complete", "partial", "unavailable") else "unavailable"
+            for name in ("software", "hotfixes")
+        }
+        source = raw.get("hotfix_source")
+        if source in ("Get-HotFix", "Win32_QuickFixEngineering"):
+            result["hotfix_source"] = source
+    return result
 
 
 def parse_shares(text: str) -> list[dict[str, Any]]:
@@ -3000,14 +3010,38 @@ $udp = Get-NetUDPEndpoint -ErrorAction SilentlyContinue | ForEach-Object {
 _SOFTWARE_SCRIPT = r"""
 $keys='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
       'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-$sw = foreach($k in $keys){
-  Get-ItemProperty $k -ErrorAction SilentlyContinue |
-    Where-Object {$_.DisplayName} |
+$read = 0
+$failed = 0
+$sw = @(foreach($k in $keys){
+  $viewErrors = @()
+  $entries = @(Get-ItemProperty -Path $k -ErrorAction SilentlyContinue -ErrorVariable viewErrors)
+  $denied = @($viewErrors | Where-Object { $_.CategoryInfo.Category -ne 'ObjectNotFound' }).Count
+  if (!$denied -or $entries.Count) { $read++ }
+  $failed += $denied
+  $entries | Where-Object { $_.DisplayName } |
     Select-Object DisplayName,DisplayVersion,Publisher,InstallDate
+})
+$swStatus = if ($failed -eq 0) { 'complete' } elseif ($read) { 'partial' } else { 'unavailable' }
+$hfStatus = 'complete'
+$hfSource = 'Get-HotFix'
+try {
+  $hf = @(Get-HotFix -ErrorAction Stop)
+} catch {
+  try {
+    $hf = @(Get-CimInstance -ClassName Win32_QuickFixEngineering -ErrorAction Stop)
+    $hfSource = 'Win32_QuickFixEngineering'
+  } catch {
+    $hf = @()
+    $hfStatus = 'unavailable'
+    $hfSource = $null
+  }
 }
-$hf = Get-HotFix -ErrorAction SilentlyContinue | Select-Object HotFixID,Description,
-      @{n='InstalledOn';e={[string]$_.InstalledOn}}
-[pscustomobject]@{software=$sw; hotfixes=$hf} | ConvertTo-Json -Depth 4
+[pscustomobject]@{
+  software = $sw
+  hotfixes = @($hf | Select-Object HotFixID,Description,@{n='InstalledOn';e={[string]$_.InstalledOn}})
+  inventory_status = @{software=$swStatus; hotfixes=$hfStatus}
+  hotfix_source = $hfSource
+} | ConvertTo-Json -Depth 4
 """
 
 _SYSMON_SCRIPT = r"""
