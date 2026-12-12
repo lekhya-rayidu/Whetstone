@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,11 @@ SOURCE_FILES = (
     "whetstone/gate/__init__.py", "whetstone/gate/audit.py", "whetstone/gate/engagement.py",
     "whetstone/gate/policy.py", "windows/Run-WindowsResearchGuest.cmd",
 )
+LICENSE_FILES = ("LLAMA-CPP-LICENSE.txt", "WHETSTONE-LICENSE.txt")
+
+
+def bundle_path(relative):
+    return Path(relative).name if relative.endswith(".cmd") else relative
 
 
 def prepare(args):
@@ -34,12 +40,11 @@ def prepare(args):
     args.out.mkdir(parents=True, exist_ok=False)
     for relative in SOURCE_FILES:
         source = repo / relative
-        target = args.out / (source.name if source.suffix == ".cmd" else relative)
+        target = args.out / bundle_path(relative)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     shutil.copytree(args.bundle / "llama", args.out / "llama")
-    for filename in ("qwen-pretrained-q8_0.gguf", "windows-qwen-q8_0.gguf", "LLAMA-CPP-LICENSE.txt",
-                     "WHETSTONE-LICENSE.txt"):
+    for filename in ("qwen-pretrained-q8_0.gguf", "windows-qwen-q8_0.gguf", *LICENSE_FILES):
         shutil.copyfile(args.bundle / filename, args.out / filename)
     shutil.copyfile(args.improved, args.out / "reasoning-q8_0.gguf")
     files = sorted(path for path in args.out.rglob("*") if path.is_file())
@@ -49,15 +54,28 @@ def prepare(args):
 
 
 def verify_bundle(bundle):
+    bundle = bundle.resolve()
     manifest = (bundle / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
-    if not manifest:
-        raise ValueError("The bundle manifest is empty.")
+    entries = {}
+    canonical = set()
     for line in manifest:
-        digest, relative = line.split("  ", 1)
+        digest, separator, relative = line.partition("  ")
         path = (bundle / relative).resolve()
-        if not path.is_relative_to(bundle) or sha256(path) != digest:
-            raise ValueError(f"Bundle integrity check failed: {relative}")
-    return len(manifest)
+        if (not separator or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not path.is_relative_to(bundle) or path == bundle
+                or relative != path.relative_to(bundle).as_posix() or relative.casefold() in canonical):
+            raise ValueError("The bundle has an invalid or duplicate manifest entry.")
+        entries[relative] = digest
+        canonical.add(relative.casefold())
+    required = {*map(bundle_path, SOURCE_FILES), *ARTIFACTS, *LICENSE_FILES, "reasoning-q8_0.gguf"}
+    required.update(path.relative_to(bundle).as_posix() for path in (bundle / "llama").rglob("*")
+                    if path.is_file())
+    missing = required.difference(entries)
+    if missing:
+        raise ValueError(f"The manifest does not list these required files: {', '.join(sorted(missing))}")
+    for relative, digest in entries.items():
+        verify_file(bundle / relative, digest)
+    return len(entries)
 
 
 def run(args):

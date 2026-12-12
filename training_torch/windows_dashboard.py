@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -46,6 +47,35 @@ def source(label, path):
     return {"label": label, "path": path.relative_to(ROOT).as_posix(), "modified_at": changed.isoformat()}
 
 
+def generalization_data():
+    confirmation = DATA / "generalization-confirmation-001" / "results.json"
+    development = DATA / "generalization-development-001" / "results.json"
+    if not confirmation.is_file() or not development.is_file():
+        return None
+    selected_bytes = development.read_bytes()
+    held_out = json.loads(confirmation.read_text(encoding="utf-8"))
+    dev = json.loads(selected_bytes)
+    if (held_out.get("status") != "complete" or held_out.get("split") != "confirmation"
+            or dev.get("status") != "complete" or dev.get("split") != "development"
+            or held_out.get("selection_sha256") != sha256(selected_bytes).hexdigest()
+            or held_out.get("selected") != dev.get("selected")
+            or held_out.get("model_sha256") != dev.get("model_sha256")):
+        return None
+    chosen = held_out["selected"]
+    run = held_out["runs"][f"{chosen['model']}:{chosen['configuration']}"]
+    return {
+        "selected": chosen,
+        "source": source("Held-out synthetic policy confirmation", confirmation),
+        "development": source("Frozen policy development selection", development),
+        "runs": {
+            key.split(":", 1)[0]: {"metrics": value["metrics"], "performance": value["performance"]}
+            for key, value in held_out["runs"].items()
+        },
+        "cases": [{key: row[key] for key in ("domain", "rule", "expected", "raw", "answer")}
+                  for row in run["cases"]],
+    }
+
+
 def dashboard_data():
     docs = ROOT / "windows" / "WINDOWS-OS-APPLICABILITY.md"
     sources = {key: source(label, DATA / name) for key, (label, name) in REPORTS.items()}
@@ -87,6 +117,15 @@ def dashboard_data():
             for model, run in report["runs"].items()
         }}
         sources[label] = research[label]["source"]
+    generalization_error = None
+    try:
+        generalization = generalization_data()
+    except (OSError, ValueError, TypeError, KeyError):
+        generalization = None
+        generalization_error = "The recorded policy confirmation could not be read."
+    if generalization:
+        sources["policy_dev"] = generalization["development"]
+        sources["policy_confirmation"] = generalization["source"]
     return {
         "sources": sources, "host": live["host"], "servicing": live["os_servicing"],
         "software_count": len(live["software"]), "hotfix_count": len(live["hotfix_ids"]),
@@ -103,6 +142,7 @@ def dashboard_data():
         "improved_model_status": qa["status"],
         "triage": qa["assessment_fixture"]["findings"], "confirmation": confirm["runs"],
         "tests_passed": int(tests[1]), "failure_status": failure["status"], "research": research,
+        "generalization": generalization, "generalization_error": generalization_error,
         "failure_cause": "Model artifact missing" if "No such file or directory" in failure["error"]
         else "Recorded model failure",
     }

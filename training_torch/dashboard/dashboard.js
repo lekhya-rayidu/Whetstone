@@ -11,6 +11,8 @@ const stamp = (value) => new Intl.DateTimeFormat("en-US", {
 }).format(new Date(value)) + " ET";
 const chip = (value, kind = "") => `<span class="status ${kind}">${esc(value)}</span>`;
 const sourceLine = (source) => `<p class="source-line">${esc(source.label)} · ${esc(stamp(source.modified_at))}</p>`;
+const modelNames = {"baseline": "Pretrained Qwen", "tuned": "Original fine-tune",
+  "improved": "Logging fine-tune", "policy-lora": "Policy LoRA"};
 
 function link(title, href) {
   if (typeof href !== "string" || !href.startsWith("https://")) return "";
@@ -35,7 +37,7 @@ function render(data) {
   $("hero-source").textContent = `Windows 11 QA recorded ${stamp(src.qa.modified_at)}`;
   $("key-results").innerHTML = `
     <div class="metric"><strong>${esc(Math.round(tuned.accuracy * tuned.total))}/${esc(tuned.total)}</strong>
-      <p>Fresh synthetic confirmation</p></div>
+      <p>Fresh synthetic confirmation · logging</p></div>
     <div class="metric"><strong><span class="from">${esc(prior.correctly_identified)}/${esc(totalSeeded)} → </span>
       ${esc(seeded.correctly_identified)}/${esc(totalSeeded)}</strong><p>Seeded weaknesses identified</p></div>
     <div class="metric"><strong>${esc(data.tests_passed)}</strong><p>Passing tests in recorded QA</p></div>`;
@@ -82,7 +84,7 @@ function render(data) {
     esc(label(row.field)), `<code>${esc(row.expected)}</code>`, `<code>${esc(row.raw)}</code>`,
     chip(row.answer === row.expected ? "Match" : "Mismatch", row.answer === row.expected ? "good" : "caution"),
   ]);
-  $("comparison").innerHTML = `<h3>Fresh synthetic confirmation · same direct prompt and runtime</h3>
+  $("comparison").innerHTML = `<h3>Logging-only confirmation · same direct prompt and runtime</h3>
     ${table(["Model", "Sensitivity", "Specificity", "Accuracy", "Abstentions", "False negatives", "False positives"], metricsRows, 2)}
     ${sourceLine(src.confirmation)}
     <details><summary>Inspect all ${esc(tuned.total)} improved-model predictions</summary>
@@ -104,6 +106,34 @@ function render(data) {
       ${Object.values(data.research).map((entry) => sourceLine(entry.source)).join("")}
       ${data.research["Windows 10 CPU"] ? "" : "<p class='small-note'>A matched Windows 10 benchmark has not been recorded.</p>"}`;
     $("research").hidden = false;
+  }
+
+  if (data.generalization) {
+    const study = data.generalization;
+    const names = Object.keys(study.runs);
+    const chosen = study.selected.model;
+    const rows = Object.entries(study.runs).map(([name, {metrics: m, performance: p}]) => [
+      esc(modelNames[name] || name), `${Math.round(m.accuracy * m.total)}/${m.total}`,
+      `${m.tp}/${m.tp + m.missed_weaknesses}`, `${Math.round(m.specificity * 100)}%`,
+      esc(m.correct_unknown), esc(m.fp), esc(m.fn), esc(m.invalid), `${esc(p.latency_p50_ms)} ms`,
+    ]);
+    const decisions = study.cases.map((row) => [
+      esc(row.domain), esc(row.rule), `<code>${esc(row.expected)}</code>`,
+      `<code>${esc(row.raw)}</code>`, chip(row.expected === row.answer ? "Match" : "Mismatch",
+        row.expected === row.answer ? "good" : "caution"),
+    ]);
+    $("generalization").innerHTML = `<h3>Held-out synthetic policy confirmation</h3>
+      <p class="small-note">Development selected ${esc(modelNames[chosen] || chosen)} with
+        <code>${esc(study.selected.configuration)}</code>. All confirmation runs used that format on Windows 11 CPU.</p>
+      ${table(["Model", "Accuracy", "Positives found", "Specificity", "Correct abstentions",
+        "False positives", "False negatives", "Invalid replies", "Median latency"], rows, names.indexOf(chosen))}
+      ${sourceLine(study.development)}${sourceLine(study.source)}
+      <details><summary>Inspect all ${decisions.length} predictions from the development winner</summary>
+        ${table(["Synthetic domain", "Policy", "Driver", "Raw model", "Validation"], decisions)}</details>`;
+    $("generalization").hidden = false;
+  } else if (data.generalization_error) {
+    $("generalization").textContent = data.generalization_error;
+    $("generalization").hidden = false;
   }
 
   const seedRows = data.lab.map((row) => [
@@ -129,7 +159,8 @@ function render(data) {
     <p>${esc(data.failure_cause)}. The deliberate failure returned exit code 1 and saved an ${esc(data.failure_status)} report.</p>
     ${sourceLine(src.failure)}${sourceLine(src.notes)}</article>
     <article class="panel"><h3>Limits of the evidence</h3>
-      <p>The model results cover supplied synthetic observations. The CVE catalogue covers reviewed release and update rules. The improved model awaits Windows 10 validation.</p>
+      <p>The model results cover supplied synthetic observations. The CVE catalogue covers reviewed release and update rules.
+      ${data.research["Windows 10 CPU"] ? "The matched Windows 10 benchmark is recorded above." : "The improved model awaits Windows 10 validation."}</p>
       ${sourceLine(src.confirmation)}</article>`;
   $("sources").innerHTML = `<h3>Source reports</h3><p class="small-note">Timestamps are source-file modification times in Eastern Time.</p>
     <ul class="report-list">${Object.values(src).map((item) => `<li><strong>${esc(item.label)}</strong> ·

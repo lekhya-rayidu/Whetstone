@@ -214,10 +214,12 @@ def llama_predict(port, chat):
     return llama_completion(port, chat)[0]
 
 
-def llama_completion(port, chat, *, cache_prompt=None):
+def llama_completion(port, chat, *, cache_prompt=None, grammar=None):
     parameters = {"messages": chat, "temperature": 0, "max_tokens": NEW_TOKENS, "stream": False}
     if cache_prompt is not None:
         parameters["cache_prompt"] = cache_prompt
+    if grammar is not None:
+        parameters["grammar"] = grammar
     request = Request(
         f"http://127.0.0.1:{port}/v1/chat/completions",
         data=json.dumps(parameters).encode("utf-8"),
@@ -249,7 +251,7 @@ def gguf_predictor(server_path, model_path, log, *, inspect=None):
 
 @contextmanager
 def gguf_server(server_path, model_path, log, *, gpu_layers=0):
-    """Run one CPU-only loopback model for a bounded sequence of prompt calls."""
+    """Run one loopback model, with CPU inference by default."""
     with socket.socket() as local:
         local.bind(("127.0.0.1", 0))
         port = local.getsockname()[1]

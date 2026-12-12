@@ -1,5 +1,8 @@
+from base64 import b64encode
 from io import StringIO
 import json
+from shutil import which
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +10,7 @@ import pytest
 from training_torch import windows_assessment as app
 from training_torch import windows_qwen
 from whetstone import Observation
+from whetstone.adapters.windows import _SOFTWARE_SCRIPT
 
 
 def test_fixture_matches_known_advisory_without_flagging_fixed_version_or_unknown_control():
@@ -82,6 +86,68 @@ def test_live_driver_uses_local_read_only_verbs_and_preserves_unknown_telemetry(
     assert actions == [(name, "127.0.0.1", "observe") for name in app.OBSERVATIONS]
     assert set(controls.values()) == {None}
     assert reports["detect.telemetry"]["ok"] is False
+
+
+def test_windows10_shaped_inventory_preserves_cim_hotfix_and_partial_registry_rows():
+    payload = json.dumps({
+        "software": {"DisplayName": "Mozilla Firefox", "Publisher": "Mozilla", "DisplayVersion": "131.0.1"},
+        "hotfixes": {"HotFixID": "KB5143583", "Description": "Security Update"},
+        "inventory_status": {"software": "partial", "hotfixes": "complete"},
+        "hotfix_source": "Win32_QuickFixEngineering",
+    })
+    observed = app.parse_software(payload)
+    host = {"servicing": {"edition": "Core", "installation": "Client", "release": "22H2", "build": "19045"}}
+    report = app.assess(host, observed, {}, {}, "fixture")
+    assert report["software_evidence"] == "partial"
+    assert report["hotfix_evidence"] == "complete"
+    assert report["hotfix_source"] == "Win32_QuickFixEngineering"
+    assert report["hotfix_ids"] == ["KB5143583"]
+    assert report["os_advisories"][-1]["state"] == "not_affected"
+
+
+@pytest.mark.parametrize(("scenario", "software_state", "hotfix_state", "source"), (
+    ("fallback", "partial", "complete", "Win32_QuickFixEngineering"),
+    ("empty", "complete", "complete", "Get-HotFix"),
+    ("unavailable", "unavailable", "unavailable", None),
+))
+def test_inventory_script_with_windows_powershell_fixtures(scenario, software_state, hotfix_state, source):
+    shell = which("powershell.exe")
+    if not shell:
+        pytest.skip("Windows PowerShell is required for this collector regression.")
+    fixtures = r"""
+function Get-ItemProperty {
+    [CmdletBinding()]
+    param([string]$Path)
+    if ($scenario -eq 'empty') { return }
+    if ($scenario -eq 'fallback' -and $Path -notmatch 'Wow6432Node') {
+        [pscustomobject]@{DisplayName='Fixture application'; DisplayVersion='1.0'}
+        return
+    }
+    Write-Error -Category PermissionDenied -Message 'Fixture registry denial'
+}
+function Get-HotFix {
+    [CmdletBinding()]
+    param()
+    if ($scenario -ne 'empty') { throw 'Fixture primary failure' }
+}
+function Get-CimInstance {
+    [CmdletBinding()]
+    param([string]$ClassName)
+    if ($scenario -eq 'fallback' -and $ClassName -eq 'Win32_QuickFixEngineering') {
+        [pscustomobject]@{HotFixID='KB5143583'; Description='Security Update'}
+        return
+    }
+    throw 'Fixture fallback failure'
+}
+"""
+    script = f"$scenario = '{scenario}'\n{fixtures}\n{_SOFTWARE_SCRIPT}"
+    encoded = b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                            capture_output=True, text=True, check=True, timeout=15)
+    inventory = app.parse_software(result.stdout)
+    assert inventory["inventory_status"] == {"software": software_state, "hotfixes": hotfix_state}
+    assert inventory.get("hotfix_source") == source
+    assert len(inventory["software"]) == len(inventory["hotfixes"]) == (scenario == "fallback")
 
 
 @pytest.mark.parametrize("payload", [

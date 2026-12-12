@@ -68,15 +68,25 @@ def main():
     cli.add_argument("--base", type=Path, required=True)
     cli.add_argument("--adapter", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)
-    cli.add_argument("--steps", type=int, choices=range(1, 97), default=72)
-    cli.add_argument("--prompt-aligned", action="store_true")
+    cli.add_argument("--steps", type=int, default=72)
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--prompt-aligned", action="store_true")
+    mode.add_argument("--generalization", action="store_true")
     args = cli.parse_args()
+    if not 1 <= args.steps <= (288 if args.generalization else 96):
+        cli.error("Step count exceeds the bounded experiment range.")
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
         cli.error("CUDA with native BF16 is required.")
     args.out.mkdir(parents=True, exist_ok=False)
     corpus = args.out / "train"
     corpus.mkdir()
-    rows = training_rows(args.prompt_aligned)
+    if args.generalization:
+        from training_torch.windows_generalization_data import cases, prompt as generalization_prompt
+
+        rows = [{"id": row["id"], "answer": row["expected"], "messages": generalization_prompt(row)}
+                for row in cases("train")]
+    else:
+        rows = training_rows(args.prompt_aligned)
     path = corpus / "synthetic.jsonl"
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     if verify_corpus([str(corpus)]) != 0:
@@ -115,6 +125,7 @@ def main():
         "train_sha256": sha256(path), "seconds": round(perf_counter() - started, 1),
         "parent_adapter_sha256": sha256(args.adapter / "adapter_model.safetensors"),
         "prompt_aligned": args.prompt_aligned,
+        "generalization": args.generalization,
     })
 
 
